@@ -22,17 +22,19 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import run_holdout_eval as h  # noqa: E402  (shared arm builder)
+import run_holdout_eval as h
 
-from src.backtest import (  # noqa: E402
+from genomefolio.backtest import (
     paired_block_bootstrap,
     performance_metrics,
     politis_white_block_length,
+    seed_for,
 )
-from src.config import load_config  # noqa: E402
-from src.data import align_to_common_days, get_prices, to_returns  # noqa: E402
-from src.portfolio import equal_weights  # noqa: E402
-from src.rolling import walk_forward_windows  # noqa: E402
+from genomefolio.config import load_config
+from genomefolio.data import align_to_common_days, get_prices, to_returns
+from genomefolio.portfolio import equal_weights
+from genomefolio.reporting import save_series, write_run_meta
+from genomefolio.rolling import walk_forward_windows
 
 REPORTS = Path("reports")
 LOG = REPORTS / "time_oos.log"
@@ -78,12 +80,12 @@ def main() -> None:
     for name, m in table.items():
         log(f"{name}: sharpe={m['sharpe']:.3f} ann_return={m['ann_return']:.4f} vol={m['ann_vol']:.3f}")
 
-    rng = np.random.default_rng(base.seed + 999)
     ci = {
         name: paired_block_bootstrap(
             daily[name], daily["equal_weight"],
             base.bootstrap.n_resamples, base.bootstrap.block_length,
-            base.bootstrap.confidence, rng, base.bootstrap.use_politis_white,
+            base.bootstrap.confidence, np.random.default_rng(seed_for(name, base.seed)),
+            base.bootstrap.use_politis_white,
         )
         for name in ("per_stock", "pooled_mnl")
     }
@@ -99,19 +101,20 @@ def main() -> None:
     log(verdict)
 
     # Robustness: same bootstrap with the Politis-White automatic block length.
-    rng_pw = np.random.default_rng(base.seed + 1001)
     ci_pw = {
         name: paired_block_bootstrap(
             daily[name], daily["equal_weight"],
             base.bootstrap.n_resamples, base.bootstrap.block_length,
-            base.bootstrap.confidence, rng_pw, True,
+            base.bootstrap.confidence, np.random.default_rng(seed_for(name + "_pw", base.seed)), True,
         )
         for name in ("per_stock", "pooled_mnl")
     }
     pd.DataFrame(ci_pw).T.to_csv(REPORTS / "time_oos_ci_pw.csv")
     log(f"PW block length={politis_white_block_length(daily['pooled_mnl'].to_numpy())} "
         f"-> pooled_mnl sharpe diff {ci_pw['pooled_mnl']['sharpe_diff']}")
-    log("wrote time_oos_eval.csv, time_oos_ci.csv, time_oos_ci_pw.csv")
+    save_series(daily, REPORTS / "time_oos_daily.csv")
+    write_run_meta(REPORTS / "time_oos_meta.json", cfg, {"period": f"{START}..{END}", "rebalances": len(windows)})
+    log("wrote time_oos_eval.csv, time_oos_ci.csv, time_oos_ci_pw.csv, time_oos_daily.csv, time_oos_meta.json")
 
 
 if __name__ == "__main__":
